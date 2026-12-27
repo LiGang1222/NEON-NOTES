@@ -85,6 +85,11 @@ class NeonNotes:
                         n.setdefault("category", "未分类")
                         n.setdefault("color", COLORS[3])
                         n.setdefault("pinned", False)
+                        n.setdefault("note_type", "notebook")
+                        n.setdefault("tasks", [])
+                        for task in n.get("tasks", []):
+                            task.setdefault("id", str(uuid.uuid4()))
+                            task.setdefault("done", False)
                     return data
             except Exception:
                 messagebox.showwarning("数据提示", "便签数据文件无法读取，将创建新的数据文件。")
@@ -179,7 +184,26 @@ class NeonNotes:
         self.body.pack(fill="both", expand=True, padx=16, pady=(0, 12))
         self.body.bind("<KeyRelease>", self.schedule_save)
 
-        tk.Label(self.editor, text="便签颜色", fg=MUTED, bg=PANEL).pack(anchor="w", padx=16)
+        # 待办事项编辑区：任务以独立数据保存，不混入普通正文。
+        self.todo_panel = tk.Frame(self.editor, bg="#0b172b")
+        self.todo_list_host = tk.Frame(self.todo_panel, bg="#0b172b")
+        self.todo_list_host.pack(fill="both", expand=True, padx=4, pady=(4, 8))
+        add_row = tk.Frame(self.todo_panel, bg="#0b172b")
+        add_row.pack(fill="x", padx=4, pady=(0, 4))
+        self.task_entry_var = tk.StringVar()
+        self.task_entry = tk.Entry(add_row, textvariable=self.task_entry_var,
+                                   bg=PANEL2, fg=TEXT, insertbackground=TEXT,
+                                   relief="flat", font=("Microsoft YaHei UI", 9))
+        self.task_entry.pack(side="left", fill="x", expand=True, ipady=8)
+        self.task_entry.bind("<Return>", self.add_task)
+        self._button(add_row, "＋ 添加", self.add_task, bg="#17345b", padx=8).pack(side="right", padx=(6, 0))
+        self.todo_hint = tk.Label(self.todo_panel, text="勾选完成的事项会自动移至底部",
+                                  fg=MUTED, bg="#0b172b", font=("Microsoft YaHei UI", 8))
+        self.todo_hint.pack(anchor="w", padx=6, pady=(0, 4))
+        self.todo_panel.pack_forget()
+
+        self.color_label = tk.Label(self.editor, text="便签颜色", fg=MUTED, bg=PANEL)
+        self.color_label.pack(anchor="w", padx=16)
         palette = tk.Frame(self.editor, bg=PANEL)
         palette.pack(fill="x", padx=16, pady=8)
         self.color_buttons = []
@@ -258,7 +282,9 @@ class NeonNotes:
                 continue
             if self.category_filter and n.get("category") != self.category_filter:
                 continue
-            hay = " ".join([n.get("title", ""), n.get("body", ""), n.get("tags", ""), n.get("category", "")]).lower()
+            task_text = " ".join(t.get("text", "") for t in n.get("tasks", []))
+            hay = " ".join([n.get("title", ""), n.get("body", ""), task_text,
+                            n.get("tags", ""), n.get("category", "")]).lower()
             if q and q not in hay:
                 continue
             result.append(n)
@@ -313,23 +339,139 @@ class NeonNotes:
         self.title_var.set(note.get("title", ""))
         self.body.delete("1.0", "end")
         self.body.insert("1.0", note.get("body", ""))
+        self.show_note_editor(note.get("note_type", "notebook"))
+        self.render_tasks()
         self.tags_var.set(note.get("tags", ""))
         self.category_var.set(note.get("category", "未分类"))
         self.current_color = note.get("color", COLORS[3])
         self.render_attachments()
         self.status.configure(text="已自动保存", fg="#25c28a")
 
-    def new_note(self):
+    def choose_note_type(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("新建便签")
+        dialog.configure(bg=PANEL)
+        dialog.resizable(False, False)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.geometry("330x190")
+        tk.Label(dialog, text="选择便签类型", fg=TEXT, bg=PANEL,
+                 font=("Microsoft YaHei UI", 14, "bold")).pack(pady=(22, 16))
+        choice = {"value": None}
+        row = tk.Frame(dialog, bg=PANEL)
+        row.pack(fill="x", padx=22)
+        def choose(value):
+            choice["value"] = value
+            dialog.destroy()
+        self._button(row, "▤  记事本", lambda: choose("notebook"),
+                     bg=ACCENT2, padx=16).pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self._button(row, "☑  待办", lambda: choose("todo"),
+                     bg="#087f68", padx=16).pack(side="left", expand=True, fill="x")
+        self._button(dialog, "取消", lambda: choose(None),
+                     bg="#263750", fg=MUTED, padx=12).pack(pady=14)
+        self.root.wait_window(dialog)
+        return choice["value"]
+
+    def new_note(self, note_type=None):
         self.flush_save()
+        if note_type is None:
+            note_type = self.choose_note_type()
+        if note_type not in ("notebook", "todo"):
+            return
         note = {"id": str(uuid.uuid4()), "title": "新便签", "body": "", "tags": "",
                 "category": "未分类", "color": COLORS[3], "pinned": False,
-                "attachments": [], "created": now_text(), "updated": now_text()}
+                "attachments": [], "note_type": note_type, "tasks": [],
+                "created": now_text(), "updated": now_text()}
         self.notes.insert(0, note)
         self.persist()
         self.refresh_list()
         self.select_note(note["id"])
         self.title_entry.focus_set()
         self.title_entry.selection_range(0, "end")
+
+    def show_note_editor(self, note_type):
+        if note_type == "todo":
+            self.body.pack_forget()
+            self.todo_panel.pack(fill="both", expand=True, padx=16, pady=(0, 12),
+                                 before=self.color_label)
+            self.task_entry_var.set("")
+        else:
+            self.todo_panel.pack_forget()
+            self.body.pack(fill="both", expand=True, padx=16, pady=(0, 12),
+                           before=self.color_label)
+
+    def render_tasks(self):
+        for widget in self.todo_list_host.winfo_children():
+            widget.destroy()
+        note = self.current_note()
+        if not note or note.get("note_type", "notebook") != "todo":
+            return
+        tasks = note.setdefault("tasks", [])
+        ordered = [t for t in tasks if not t.get("done")] + [t for t in tasks if t.get("done")]
+        if not ordered:
+            tk.Label(self.todo_list_host, text="还没有待办事项\n在下方输入内容并按回车添加",
+                     fg=MUTED, bg="#0b172b", justify="center",
+                     font=("Microsoft YaHei UI", 9)).pack(expand=True, pady=24)
+            return
+        for task in ordered:
+            row = tk.Frame(self.todo_list_host, bg="#0b172b")
+            row.pack(fill="x", pady=3)
+            var = tk.BooleanVar(value=bool(task.get("done")))
+            cb = tk.Checkbutton(row, variable=var, command=lambda tid=task["id"], v=var: self.toggle_task(tid, v.get()),
+                                bg="#0b172b", activebackground="#0b172b",
+                                selectcolor=PANEL2, fg=TEXT, activeforeground=TEXT,
+                                relief="flat", bd=0, cursor="hand2")
+            cb.pack(side="left")
+            color = "#65748c" if task.get("done") else TEXT
+            label = tk.Label(row, text=task.get("text", ""), fg=color, bg="#0b172b",
+                             anchor="w", justify="left", wraplength=205,
+                             font=("Microsoft YaHei UI", 9),
+                             )
+            label.pack(side="left", fill="x", expand=True, padx=(3, 4))
+            if task.get("done"):
+                label.configure(font=("Microsoft YaHei UI", 9, "overstrike"))
+                tk.Button(row, text="删除", command=lambda tid=task["id"]: self.delete_task(tid),
+                          bg="#55243b", fg="#ff9bb3", activebackground="#74304d",
+                          relief="flat", bd=0, padx=7, pady=3,
+                          font=("Microsoft YaHei UI", 8), cursor="hand2").pack(side="right")
+
+    def add_task(self, event=None):
+        note = self.current_note()
+        if not note or note.get("note_type", "notebook") != "todo":
+            return
+        value = self.task_entry_var.get().strip()
+        if not value:
+            return
+        note.setdefault("tasks", []).append({"id": str(uuid.uuid4()), "text": value, "done": False})
+        self.task_entry_var.set("")
+        note["updated"] = now_text()
+        self.persist()
+        self.render_tasks()
+        self.refresh_list()
+        self.task_entry.focus_set()
+
+    def toggle_task(self, task_id, done):
+        note = self.current_note()
+        if not note:
+            return
+        for task in note.get("tasks", []):
+            if task.get("id") == task_id:
+                task["done"] = bool(done)
+                break
+        note["updated"] = now_text()
+        self.persist()
+        self.render_tasks()
+        self.refresh_list()
+
+    def delete_task(self, task_id):
+        note = self.current_note()
+        if not note:
+            return
+        note["tasks"] = [t for t in note.get("tasks", []) if t.get("id") != task_id]
+        note["updated"] = now_text()
+        self.persist()
+        self.render_tasks()
+        self.refresh_list()
 
     def schedule_save(self, event=None):
         if self.save_job:
@@ -348,7 +490,8 @@ class NeonNotes:
         if not note:
             return
         note["title"] = self.title_var.get().strip() or "无标题"
-        note["body"] = self.body.get("1.0", "end-1c")
+        if note.get("note_type", "notebook") == "notebook":
+            note["body"] = self.body.get("1.0", "end-1c")
         note["tags"] = self.tags_var.get().strip()
         note["category"] = self.category_var.get().strip() or "未分类"
         note["color"] = self.current_color
@@ -448,7 +591,13 @@ class NeonNotes:
         t = tk.Text(win, bg="#0b172b", fg=TEXT, relief="flat", wrap="word",
                     font=("Microsoft YaHei UI", 10), padx=10, pady=10)
         t.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        t.insert("1.0", note.get("body", ""))
+        if note.get("note_type", "notebook") == "todo":
+            tasks = note.get("tasks", [])
+            content = "\\n".join(("☑ " if x.get("done") else "☐ ") + x.get("text", "") for x in
+                                  ([x for x in tasks if not x.get("done")] + [x for x in tasks if x.get("done")]))
+        else:
+            content = note.get("body", "")
+        t.insert("1.0", content)
         t.configure(state="disabled")
 
     def export_selected(self):
