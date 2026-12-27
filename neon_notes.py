@@ -593,8 +593,11 @@ class NeonNotes:
         t.pack(fill="both", expand=True, padx=12, pady=(0, 12))
         if note.get("note_type", "notebook") == "todo":
             tasks = note.get("tasks", [])
-            content = "\\n".join(("☑ " if x.get("done") else "☐ ") + x.get("text", "") for x in
-                                  ([x for x in tasks if not x.get("done")] + [x for x in tasks if x.get("done")]))
+            # Use real line breaks and ASCII checkbox markers for broad Windows font compatibility.
+            ordered_tasks = ([x for x in tasks if not x.get("done")] +
+                             [x for x in tasks if x.get("done")])
+            content = "\n".join(("[✓] " if x.get("done") else "[ ] ") + x.get("text", "")
+                                  for x in ordered_tasks)
         else:
             content = note.get("body", "")
         t.insert("1.0", content)
